@@ -376,9 +376,9 @@ function instanceDetail(name, fp) {
     textBlocks: [],
     padGeoms,
     pins,
-    paths: [],
-    shapes: [],
-    texts: [],
+    paths: Array.isArray(fp.paths) ? fp.paths : [],
+    shapes: Array.isArray(fp.shapes) ? fp.shapes : [],
+    texts: Array.isArray(fp.texts) ? fp.texts : [],
     bBox
   };
 }
