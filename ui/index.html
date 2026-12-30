@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>封装库对比 — BoomFlow WebUI</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="top-bar">
+        <div class="title-block">
+          <h1 class="app-title">封装库对比 / Footprint Library Compare</h1>
+          <p class="app-subtitle">BoomFlow 封装库快照对比工作台 · 隔离 WebUI</p>
+        </div>
+        <div class="status-pills">
+          <span id="pill-host" class="pill pill-outline">Connecting…</span>
+          <span id="pill-theme" class="pill pill-muted">light · nova</span>
+          <span id="pill-storage" class="pill pill-muted">storage: 0 B</span>
+        </div>
+      </header>
+
+      <section class="panel toolbar-panel" aria-label="快照导入">
+        <div class="toolbar-row">
+          <label class="file-btn" for="file-old">
+            <span>选择旧库快照 JSON</span>
+            <input id="file-old" type="file" accept=".json,application/json" hidden />
+          </label>
+          <span id="old-file-name" class="file-name">未加载旧库快照</span>
+          <label class="file-btn" for="file-new">
+            <span>选择新库快照 JSON</span>
+            <input id="file-new" type="file" accept=".json,application/json" hidden />
+          </label>
+          <span id="new-file-name" class="file-name">未加载新库快照</span>
+        </div>
+        <div class="toolbar-row options-row">
+          <label class="field-label" for="input-tol">容差 (mm)</label>
+          <input id="input-tol" class="input tol-input" type="number" min="0.0001" max="1" step="0.001" value="0.01" />
+          <button id="btn-sample" type="button" class="btn btn-secondary">加载示例数据</button>
+          <button id="btn-reset" type="button" class="btn btn-outline">重置</button>
+          <span class="spacer"></span>
+          <span id="tol-hint" class="hint">默认 0.01 mm</span>
+        </div>
+      </section>
+
+      <div id="banner" class="banner" role="status" aria-live="polite"></div>
+
+      <section class="kpi-grid" aria-label="对比统计">
+        <div class="panel kpi-card"><span class="kpi-label">旧库 / Old</span><span id="kpi-total-old" class="kpi-value">0</span></div>
+        <div class="panel kpi-card"><span class="kpi-label">新库 / New</span><span id="kpi-total-new" class="kpi-value">0</span></div>
+        <div class="panel kpi-card kpi-added"><span class="kpi-label">新增 / Added</span><span id="kpi-added" class="kpi-value">0</span></div>
+        <div class="panel kpi-card kpi-removed"><span class="kpi-label">删除 / Removed</span><span id="kpi-removed" class="kpi-value">0</span></div>
+        <div class="panel kpi-card kpi-modified"><span class="kpi-label">变更 / Modified</span><span id="kpi-modified" class="kpi-value">0</span></div>
+        <div class="panel kpi-card kpi-same"><span class="kpi-label">一致 / Same</span><span id="kpi-same" class="kpi-value">0</span></div>
+        <div class="panel kpi-card kpi-unindexed"><span class="kpi-label">未提取 / Unindexed</span><span id="kpi-unindexed" class="kpi-value">0</span></div>
+      </section>
+
+      <main class="workbench">
+        <aside class="panel list-panel" aria-label="封装列表">
+          <div id="filter-tabs" class="filter-tabs" role="tablist">
+            <button type="button" class="tab active" data-status="all">全部</button>
+            <button type="button" class="tab" data-status="modified">变更</button>
+            <button type="button" class="tab" data-status="added">新增</button>
+            <button type="button" class="tab" data-status="removed">删除</button>
+            <button type="button" class="tab" data-status="same">一致</button>
+            <button type="button" class="tab" data-status="unindexed">未提取</button>
+          </div>
+          <input id="input-search" class="input search-input" type="search" placeholder="搜索封装名…" />
+          <div id="list" class="item-list" role="listbox"></div>
+          <div id="list-empty" class="empty-state">导入旧库与新库快照 JSON 后显示封装列表</div>
+        </aside>
+
+        <section class="panel canvas-panel" aria-label="对比画布">
+          <div class="canvas-toolbar">
+            <div class="mode-group" role="group" aria-label="视图模式">
+              <button type="button" class="tab active" data-mode="overlay">叠加</button>
+              <button type="button" class="tab" data-mode="diff">差异</button>
+              <button type="button" class="tab" data-mode="side">并排</button>
+            </div>
+            <label class="toggle-item"><input id="opt-highlight" type="checkbox" checked /><span>差异高亮</span></label>
+            <label class="toggle-item"><input id="opt-same-gray" type="checkbox" /><span>一致置灰</span></label>
+            <label class="toggle-item"><input id="opt-pin-labels" type="checkbox" checked /><span>引脚号</span></label>
+            <span class="spacer"></span>
+            <div class="zoom-group">
+              <button id="btn-zoom-out" type="button" class="btn btn-outline btn-icon" title="缩小">−</button>
+              <span id="zoom-label" class="zoom-label">100%</span>
+              <button id="btn-zoom-in" type="button" class="btn btn-outline btn-icon" title="放大">+</button>
+              <button id="btn-fit" type="button" class="btn btn-outline">适配</button>
+            </div>
+          </div>
+          <div id="layer-toggles" class="layer-toggles"></div>
+          <div id="canvas-title" class="canvas-title">未选择封装</div>
+          <div id="canvas-reasons" class="canvas-reasons"></div>
+          <div id="canvas-wrap" class="canvas-wrap">
+            <canvas id="fp-canvas" class="fp-canvas"></canvas>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

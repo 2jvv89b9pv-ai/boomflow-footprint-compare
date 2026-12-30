@@ -1,0 +1,4 @@
+{
+  "title": "Footprint Library Compare",
+  "description": "Import old/new footprint library snapshot JSON files to classify added, removed, modified, same and unindexed footprints with diff reasons and overlay/side-by-side/diff canvas comparison."
+}
