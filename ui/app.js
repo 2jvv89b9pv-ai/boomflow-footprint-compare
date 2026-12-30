@@ -1,6 +1,6 @@
 // BoomFlow WebUI plugin: boomflow.footprint-compare
 // Runs inside an opaque sandboxed iframe (bfplugin://) with connect-src 'none'.
-// Communicates with the host exclusively via ./sdk.js (@boomflow/sdk).
+// Host communication goes exclusively through ./sdk.js (@boomflow/sdk).
 
 import { bf } from "./sdk.js";
 import {
@@ -14,10 +14,13 @@ import {
 } from "./compare.js";
 import {
   LAYER_DEFS,
+  alignedBBox,
   compileFootprint,
   defaultLayerVisibility,
+  drawMiniThumbnail,
   makeFitView,
-  renderCompareCanvas
+  renderCompareCanvas,
+  unionBBox
 } from "./canvas.js";
 
 const PREFS_KEY = "prefs";
@@ -33,51 +36,92 @@ const state = {
   search: "",
   tolMm: DEFAULT_TOL_MM,
   mode: "overlay",
+  alignMode: "origin",
   layerVis: defaultLayerVisibility(),
   showPinLabels: true,
   highlightDiff: true,
-  sameGray: false,
+  overlaySameGray: false,
+  blinkIntervalMs: 700,
+  blinkPlaying: true,
+  blinkShowOld: true,
+  swipePos: 0.5,
   view: null,
   isDark: false,
-  compiled: { old: null, new: null, key: null }
+  compiled: { key: null, old: null, new: null },
+  thumbFps: new Map()
 };
 
+let blinkTimer = null;
+
+const $ = (id) => document.getElementById(id);
 const el = {
-  pillHost: document.getElementById("pill-host"),
-  pillTheme: document.getElementById("pill-theme"),
-  pillStorage: document.getElementById("pill-storage"),
-  fileOld: document.getElementById("file-old"),
-  fileNew: document.getElementById("file-new"),
-  oldFileName: document.getElementById("old-file-name"),
-  newFileName: document.getElementById("new-file-name"),
-  inputTol: document.getElementById("input-tol"),
-  btnSample: document.getElementById("btn-sample"),
-  btnReset: document.getElementById("btn-reset"),
-  banner: document.getElementById("banner"),
-  kpiTotalOld: document.getElementById("kpi-total-old"),
-  kpiTotalNew: document.getElementById("kpi-total-new"),
-  kpiAdded: document.getElementById("kpi-added"),
-  kpiRemoved: document.getElementById("kpi-removed"),
-  kpiModified: document.getElementById("kpi-modified"),
-  kpiSame: document.getElementById("kpi-same"),
-  kpiUnindexed: document.getElementById("kpi-unindexed"),
-  filterTabs: document.getElementById("filter-tabs"),
-  inputSearch: document.getElementById("input-search"),
-  list: document.getElementById("list"),
-  listEmpty: document.getElementById("list-empty"),
-  canvasTitle: document.getElementById("canvas-title"),
-  canvasReasons: document.getElementById("canvas-reasons"),
-  canvasWrap: document.getElementById("canvas-wrap"),
-  canvas: document.getElementById("fp-canvas"),
-  layerToggles: document.getElementById("layer-toggles"),
-  optHighlight: document.getElementById("opt-highlight"),
-  optSameGray: document.getElementById("opt-same-gray"),
-  optPinLabels: document.getElementById("opt-pin-labels"),
-  btnZoomOut: document.getElementById("btn-zoom-out"),
-  btnZoomIn: document.getElementById("btn-zoom-in"),
-  btnFit: document.getElementById("btn-fit"),
-  zoomLabel: document.getElementById("zoom-label"),
-  modeGroup: document.querySelector(".mode-group")
+  pillHost: $("pill-host"),
+  pillTheme: $("pill-theme"),
+  pillStorage: $("pill-storage"),
+  banner: $("banner"),
+  fileOld: $("file-old"),
+  fileNew: $("file-new"),
+  oldFileName: $("old-file-name"),
+  newFileName: $("new-file-name"),
+  btnSample: $("btn-sample"),
+  btnReset: $("btn-reset"),
+  kpiRow: document.querySelector(".kpi-row"),
+  kpiAdded: $("kpi-added"),
+  kpiRemoved: $("kpi-removed"),
+  kpiModified: $("kpi-modified"),
+  kpiSame: $("kpi-same"),
+  unindexedRow: $("unindexed-row"),
+  kpiUnindexed: $("kpi-unindexed"),
+  inputSearch: $("input-search"),
+  filterTabs: $("filter-tabs"),
+  aPath: $("a-path"),
+  aStats: $("a-stats"),
+  aGrid: $("a-grid"),
+  aEmpty: $("a-empty"),
+  bPath: $("b-path"),
+  bStats: $("b-stats"),
+  bGrid: $("b-grid"),
+  bEmpty: $("b-empty"),
+  modeTabs: $("mode-tabs"),
+  btnSameGray: $("btn-same-gray"),
+  blinkControls: $("blink-controls"),
+  btnBlinkPlay: $("btn-blink-play"),
+  blinkSpeed: $("blink-speed"),
+  btnHoldA: $("btn-hold-a"),
+  btnHoldB: $("btn-hold-b"),
+  zoomLabel: $("zoom-label"),
+  btnZoomOut: $("btn-zoom-out"),
+  btnZoomIn: $("btn-zoom-in"),
+  btnFit: $("btn-fit"),
+  summaryBadge: $("summary-badge"),
+  summaryName: $("summary-name"),
+  summaryReason: $("summary-reason"),
+  summaryDelta: $("summary-delta"),
+  canvasWrap: $("canvas-wrap"),
+  canvas: $("fp-canvas"),
+  labelA: $("label-a"),
+  labelB: $("label-b"),
+  labelBlink: $("label-blink"),
+  canvasEmpty: $("canvas-empty"),
+  canvasEmptyText: $("canvas-empty-text"),
+  inspName: $("insp-name"),
+  inspBadge: $("insp-badge"),
+  metaOldPins: $("meta-old-pins"),
+  metaNewPins: $("meta-new-pins"),
+  metaOldSize: $("meta-old-size"),
+  metaNewSize: $("meta-new-size"),
+  reasonsCount: $("reasons-count"),
+  reasonsList: $("reasons-list"),
+  btnLayersAll: $("btn-layers-all"),
+  btnLayersDefault: $("btn-layers-default"),
+  layerToggles: $("layer-toggles"),
+  optPinLabels: $("opt-pin-labels"),
+  alignTabs: $("align-tabs"),
+  inputTol: $("input-tol"),
+  pinStatOnlyOld: $("pin-stat-only-old"),
+  pinStatChanged: $("pin-stat-changed"),
+  pinStatSame: $("pin-stat-same"),
+  pinDiffList: $("pin-diff-list")
 };
 
 function safeLog(level, message, details) {
@@ -96,10 +140,6 @@ function showBanner(text, kind) {
   }
   el.banner.className = "banner show" + (kind ? " " + kind : "");
   el.banner.textContent = text;
-}
-
-function setPill(elNode, text) {
-  if (elNode) elNode.textContent = text;
 }
 
 // ---------------------------------------------------------------------------
@@ -295,9 +335,8 @@ function buildSampleSnapshots() {
 // Snapshot loading & compare
 // ---------------------------------------------------------------------------
 
-async function readJsonFile(file) {
-  const text = await file.text();
-  return JSON.parse(text);
+function isBrdName(name) {
+  return typeof name === "string" && name.trim().toLowerCase().endsWith(".brd");
 }
 
 function applySnapshot(side, raw, fileName) {
@@ -310,12 +349,12 @@ function applySnapshot(side, raw, fileName) {
   if (side === "old") {
     state.oldSnap = raw;
     state.oldMeta = meta;
-    el.oldFileName.textContent = fileName + "（" + meta.itemCount + " 个封装 / 几何 " + meta.detailCount + "）";
+    el.oldFileName.textContent = fileName + "（" + meta.itemCount + " 个封装）";
     el.oldFileName.classList.add("loaded");
   } else {
     state.newSnap = raw;
     state.newMeta = meta;
-    el.newFileName.textContent = fileName + "（" + meta.itemCount + " 个封装 / 几何 " + meta.detailCount + "）";
+    el.newFileName.textContent = fileName + "（" + meta.itemCount + " 个封装）";
     el.newFileName.classList.add("loaded");
   }
   showBanner("");
@@ -327,9 +366,13 @@ function emptySnapshot() {
 }
 
 function recompute() {
+  state.thumbFps.clear();
+  state.compiled = { key: null, old: null, new: null };
   if (!state.oldSnap && !state.newSnap) {
     state.result = null;
     state.selectedKey = null;
+    state.view = null;
+    stopBlink();
     renderAll();
     return;
   }
@@ -350,7 +393,6 @@ function recompute() {
     }
   }
   state.view = null;
-  state.compiled = { old: null, new: null, key: null };
   renderAll();
 }
 
@@ -359,22 +401,7 @@ function selectedItem() {
   return state.result.items.find((it) => it.nameKey === state.selectedKey) || null;
 }
 
-// ---------------------------------------------------------------------------
-// Rendering
-// ---------------------------------------------------------------------------
-
-function renderKpis() {
-  const r = state.result;
-  el.kpiTotalOld.textContent = String(r ? r.totalOld : state.oldMeta ? state.oldMeta.itemCount : 0);
-  el.kpiTotalNew.textContent = String(r ? r.totalNew : state.newMeta ? state.newMeta.itemCount : 0);
-  el.kpiAdded.textContent = String(r ? r.added : 0);
-  el.kpiRemoved.textContent = String(r ? r.removed : 0);
-  el.kpiModified.textContent = String(r ? r.modified : 0);
-  el.kpiSame.textContent = String(r ? r.same : 0);
-  el.kpiUnindexed.textContent = String(r ? r.unindexed : 0);
-}
-
-function filteredItems() {
+function visibleItems() {
   const r = state.result;
   if (!r) return [];
   const q = state.search.trim().toLowerCase();
@@ -385,59 +412,143 @@ function filteredItems() {
   });
 }
 
-function renderList() {
-  const items = filteredItems();
-  el.list.innerHTML = "";
-  if (!state.result || items.length === 0) {
-    el.listEmpty.style.display = "flex";
-    el.listEmpty.textContent = !state.result
-      ? "导入旧库与新库快照 JSON 后显示封装列表"
-      : "当前筛选条件下没有封装";
-    return;
-  }
-  el.listEmpty.style.display = "none";
-  const frag = document.createDocumentFragment();
-  for (const it of items) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "item-row" + (it.nameKey === state.selectedKey ? " selected" : "");
-    row.dataset.key = it.nameKey;
-    row.setAttribute("role", "option");
-    const head = document.createElement("div");
-    head.className = "item-head";
-    const badge = document.createElement("span");
-    badge.className = "badge badge-" + it.status;
-    badge.textContent = STATUS_LABELS[it.status] || it.status;
-    const name = document.createElement("span");
-    name.className = "item-name";
-    name.textContent = it.name;
-    head.appendChild(badge);
-    head.appendChild(name);
-    row.appendChild(head);
-    if (it.reasons && it.reasons.length) {
-      const reason = document.createElement("div");
-      reason.className = "item-reason";
-      reason.textContent = it.reasons[0] + (it.reasons.length > 1 ? " 等 " + it.reasons.length + " 项" : "");
-      row.appendChild(reason);
-    }
-    row.addEventListener("click", () => {
-      state.selectedKey = it.nameKey;
-      state.view = null;
-      state.compiled = { old: null, new: null, key: null };
-      renderList();
-      renderCanvasPanel();
+// ---------------------------------------------------------------------------
+// Rendering: KPI + workspaces
+// ---------------------------------------------------------------------------
+
+function renderKpis() {
+  const r = state.result;
+  el.kpiAdded.textContent = String(r ? r.added : 0);
+  el.kpiRemoved.textContent = String(r ? r.removed : 0);
+  el.kpiModified.textContent = String(r ? r.modified : 0);
+  el.kpiSame.textContent = String(r ? r.same : 0);
+  el.kpiUnindexed.textContent = String(r ? r.unindexed : 0);
+  el.unindexedRow.hidden = !r || r.unindexed <= 0;
+  el.unindexedRow.classList.toggle("active", state.statusFilter === "unindexed");
+  if (el.kpiRow) {
+    el.kpiRow.querySelectorAll(".kpi").forEach((btn) => {
+      btn.classList.toggle("active", state.statusFilter === btn.dataset.kpi);
     });
-    frag.appendChild(row);
   }
-  el.list.appendChild(frag);
+  el.filterTabs.querySelectorAll(".tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.status === state.statusFilter);
+  });
 }
 
-function unionBBox(a, b) {
-  if (!a && !b) return [-1, -1, 1, 1];
-  if (!a) return b.slice();
-  if (!b) return a.slice();
-  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+function thumbFp(side, key, detail) {
+  const cacheKey = side + ":" + key;
+  if (state.thumbFps.has(cacheKey)) return state.thumbFps.get(cacheKey);
+  const fp = detail ? compileFootprint(detail) : null;
+  state.thumbFps.set(cacheKey, fp);
+  return fp;
 }
+
+function buildCard(it, side) {
+  const item = side === "old" ? it.oldItem : it.newItem;
+  const detail = side === "old" ? it.oldDetail : it.newDetail;
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "fp-card status-" + it.status + (it.nameKey === state.selectedKey ? " selected" : "");
+  card.dataset.key = it.nameKey;
+
+  const thumbWrap = document.createElement("div");
+  thumbWrap.className = "fp-card-thumb";
+  const fp = thumbFp(side, it.nameKey, detail);
+  if (fp) {
+    const cv = document.createElement("canvas");
+    thumbWrap.appendChild(cv);
+    card.appendChild(thumbWrap);
+    card._thumbCanvas = cv;
+    card._thumbFp = fp;
+  } else {
+    const empty = document.createElement("div");
+    empty.className = "fp-card-thumb-empty";
+    empty.textContent = detail ? "无预览" : "未提取预览";
+    thumbWrap.appendChild(empty);
+    card.appendChild(thumbWrap);
+  }
+
+  const chip = document.createElement("span");
+  chip.className = "fp-card-chip chip-" + it.status;
+  chip.textContent = STATUS_LABELS[it.status] || it.status;
+  thumbWrap.appendChild(chip);
+
+  const name = document.createElement("div");
+  name.className = "fp-card-name";
+  name.textContent = it.name;
+  card.appendChild(name);
+
+  const meta = document.createElement("div");
+  meta.className = "fp-card-meta";
+  const pins = item && typeof item.pinCount === "number" ? item.pinCount : 0;
+  const w = item && typeof item.widthMm === "number" ? item.widthMm.toFixed(2) : "0.00";
+  const h = item && typeof item.heightMm === "number" ? item.heightMm.toFixed(2) : "0.00";
+  meta.textContent = pins + " 脚 · " + w + "×" + h + " mm";
+  card.appendChild(meta);
+
+  card.addEventListener("click", () => {
+    state.selectedKey = it.nameKey;
+    state.view = null;
+    state.compiled = { key: null, old: null, new: null };
+    renderWorkspaces();
+    renderSelection();
+    renderCanvasPanel();
+  });
+  return card;
+}
+
+function renderWorkspaceSide(side, gridEl, statsEl, pathEl, emptyEl) {
+  const snap = side === "old" ? state.oldSnap : state.newSnap;
+  const meta = side === "old" ? state.oldMeta : state.newMeta;
+  const items = visibleItems().filter((it) => (side === "old" ? !!it.oldItem : !!it.newItem));
+  gridEl.innerHTML = "";
+  if (!snap) {
+    pathEl.textContent = "未加载";
+    statsEl.textContent = "共 0 个 · 已提取 0 · 未提取 0";
+    emptyEl.style.display = "block";
+    emptyEl.textContent = side === "old" ? "导入旧库快照 JSON 后显示卡片" : "导入新库快照 JSON 后显示卡片";
+    return;
+  }
+  const pathText = meta && meta.libraryPath ? meta.libraryPath : side === "old" ? "旧库快照" : "新库快照";
+  pathEl.textContent = pathText;
+  pathEl.title = pathText;
+  const total = items.length;
+  let indexed = 0;
+  for (const it of items) {
+    const detail = side === "old" ? it.oldDetail : it.newDetail;
+    const item = side === "old" ? it.oldItem : it.newItem;
+    if (detail && item && item.indexed !== false && !item.loadError) indexed++;
+  }
+  statsEl.textContent = "共 " + total + " 个 · 已提取 " + indexed + " · 未提取 " + (total - indexed);
+  if (items.length === 0) {
+    emptyEl.style.display = "block";
+    emptyEl.textContent = state.result ? "当前筛选条件下没有封装" : "加载中…";
+    return;
+  }
+  emptyEl.style.display = "none";
+  const frag = document.createDocumentFragment();
+  const cards = [];
+  for (const it of items) {
+    const card = buildCard(it, side);
+    cards.push(card);
+    frag.appendChild(card);
+  }
+  gridEl.appendChild(frag);
+  for (const card of cards) {
+    if (card._thumbCanvas && card._thumbFp) {
+      drawMiniThumbnail(card._thumbCanvas, card._thumbFp, state.isDark);
+    }
+  }
+}
+
+function renderWorkspaces() {
+  renderWorkspaceSide("old", el.aGrid, el.aStats, el.aPath, el.aEmpty);
+  renderWorkspaceSide("new", el.bGrid, el.bStats, el.bPath, el.bEmpty);
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: summary / inspector / canvas
+// ---------------------------------------------------------------------------
 
 function ensureCompiled(item) {
   if (!item) return { oldFp: null, newFp: null, pinDiff: null };
@@ -450,68 +561,146 @@ function ensureCompiled(item) {
   }
   const oldFp = state.compiled.old;
   const newFp = state.compiled.new;
-  const pinDiff = item.oldDetail && item.newDetail ? computePinDiff(item.oldDetail, item.newDetail, state.tolMm) : null;
+  const pinDiff =
+    item.oldDetail && item.newDetail
+      ? computePinDiff(item.oldDetail, item.newDetail, state.tolMm, item.oldItem, item.newItem)
+      : null;
   return { oldFp, newFp, pinDiff };
 }
 
-function fitView() {
-  const item = selectedItem();
-  if (!item) return;
-  const { oldFp, newFp } = ensureCompiled(item);
-  const w = el.canvas.clientWidth || 600;
-  const h = el.canvas.clientHeight || 400;
-  state.view = makeFitView(w, h, unionBBox(oldFp && oldFp.bb, newFp && newFp.bb));
-  updateZoomLabel();
-}
-
-function updateZoomLabel() {
-  if (state.view) {
-    el.zoomLabel.textContent = Math.round(state.view.scale * 10) + "%";
-  } else {
-    el.zoomLabel.textContent = "自适应";
-  }
-}
-
-function renderCanvasPanel() {
-  const item = selectedItem();
-  if (!item) {
-    el.canvasTitle.textContent = state.result ? "请在左侧列表选择封装" : "未选择封装";
-    el.canvasReasons.textContent = "";
-    renderCompareCanvas(el.canvas, {
-      isDark: state.isDark,
-      mode: state.mode,
-      layerVis: state.layerVis,
-      oldFp: null,
-      newFp: null
-    });
+function renderSummary(item, pinDiff) {
+  if (!state.result) {
+    el.summaryBadge.hidden = true;
+    el.summaryName.textContent = "请导入旧库 / 新库快照 JSON 后开始对比";
+    el.summaryReason.textContent = "";
+    el.summaryDelta.textContent = "";
     return;
   }
-  const { oldFp, newFp, pinDiff } = ensureCompiled(item);
-  el.canvasTitle.textContent =
-    item.name + " · " + (STATUS_LABELS[item.status] || item.status) +
-    (item.oldPinCount || item.newPinCount ? " · 引脚 " + item.oldPinCount + "→" + item.newPinCount : "");
-  el.canvasReasons.textContent = item.reasons && item.reasons.length ? item.reasons.join("；") : "新旧封装几何一致";
-
-  if (!state.view && state.mode !== "side") {
-    const w = el.canvas.clientWidth || 600;
-    const h = el.canvas.clientHeight || 400;
-    state.view = makeFitView(w, h, unionBBox(oldFp && oldFp.bb, newFp && newFp.bb));
+  if (!item) {
+    el.summaryBadge.hidden = true;
+    el.summaryName.textContent = "请选择封装";
+    el.summaryReason.textContent = "";
+    el.summaryDelta.textContent = "";
+    return;
   }
-  renderCompareCanvas(el.canvas, {
-    isDark: state.isDark,
-    mode: state.mode,
-    layerVis: state.layerVis,
-    showPinLabels: state.showPinLabels,
-    highlightMap: state.highlightDiff ? pinDiff : null,
-    sameGray: state.sameGray,
-    view: state.view,
-    oldFp,
-    newFp
-  });
-  updateZoomLabel();
+  el.summaryBadge.hidden = false;
+  el.summaryBadge.className = "badge badge-" + item.status;
+  el.summaryBadge.textContent = STATUS_LABELS[item.status] || item.status;
+  el.summaryName.textContent = item.name;
+  if (item.status === "modified") {
+    el.summaryReason.textContent =
+      (item.reasons[0] || "") + (item.reasons.length > 1 ? " 等 " + item.reasons.length + " 项差异" : "");
+  } else if (item.status === "same") {
+    el.summaryReason.textContent = "新旧封装几何一致";
+  } else {
+    el.summaryReason.textContent = item.reasons[0] || "";
+  }
+  if (pinDiff && (Math.abs(pinDiff.deltaWMm) > 1e-6 || Math.abs(pinDiff.deltaHMm) > 1e-6)) {
+    const fmt = (v) => (v >= 0 ? "+" : "") + v.toFixed(2);
+    el.summaryDelta.textContent = "ΔW " + fmt(pinDiff.deltaWMm) + " · ΔH " + fmt(pinDiff.deltaHMm) + " mm";
+  } else {
+    el.summaryDelta.textContent = "";
+  }
 }
 
-function renderLayerToggles() {
+function renderInspector(item, pinDiff) {
+  if (!item) {
+    el.inspName.textContent = "未选择";
+    el.inspBadge.hidden = true;
+    el.metaOldPins.textContent = "—";
+    el.metaNewPins.textContent = "—";
+    el.metaOldSize.textContent = "—";
+    el.metaNewSize.textContent = "—";
+    el.reasonsCount.textContent = "0";
+    el.reasonsList.innerHTML = "";
+    el.pinStatOnlyOld.textContent = "0";
+    el.pinStatChanged.textContent = "0";
+    el.pinStatSame.textContent = "0";
+    el.pinDiffList.innerHTML = '<div class="pin-empty">选择封装后显示引脚差异</div>';
+    return;
+  }
+  el.inspName.textContent = item.name;
+  el.inspBadge.hidden = false;
+  el.inspBadge.className = "badge badge-" + item.status;
+  el.inspBadge.textContent = STATUS_LABELS[item.status] || item.status;
+
+  el.metaOldPins.textContent = item.oldItem ? String(item.oldPinCount) : "—";
+  el.metaNewPins.textContent = item.newItem ? String(item.newPinCount) : "—";
+  el.metaOldSize.textContent = item.oldItem
+    ? item.oldWidthMm.toFixed(2) + " × " + item.oldHeightMm.toFixed(2) + " mm"
+    : "—";
+  el.metaNewSize.textContent = item.newItem
+    ? item.newWidthMm.toFixed(2) + " × " + item.newHeightMm.toFixed(2) + " mm"
+    : "—";
+
+  const reasons = item.reasons || [];
+  el.reasonsCount.textContent = String(reasons.length);
+  el.reasonsList.innerHTML = "";
+  if (reasons.length === 0) {
+    const li = document.createElement("li");
+    li.className = "reason-item reason-same";
+    li.innerHTML = '<span class="reason-dot"></span><span>新旧封装几何一致</span>';
+    el.reasonsList.appendChild(li);
+  } else {
+    for (const text of reasons) {
+      const li = document.createElement("li");
+      li.className = "reason-item reason-" + item.status;
+      const dot = document.createElement("span");
+      dot.className = "reason-dot";
+      const span = document.createElement("span");
+      span.textContent = text;
+      li.appendChild(dot);
+      li.appendChild(span);
+      el.reasonsList.appendChild(li);
+    }
+  }
+
+  el.pinDiffList.innerHTML = "";
+  if (!pinDiff) {
+    el.pinStatOnlyOld.textContent = "0";
+    el.pinStatChanged.textContent = "0";
+    el.pinStatSame.textContent = "0";
+    const empty = document.createElement("div");
+    empty.className = "pin-empty";
+    empty.textContent = "需要新旧双方均有几何数据";
+    el.pinDiffList.appendChild(empty);
+    return;
+  }
+  const onlyOldCount = pinDiff.onlyPinIdxA.length;
+  const onlyNewCount = pinDiff.onlyPinIdxB.length;
+  const changedCount = pinDiff.changedPinIdxA.length;
+  const sameCount = pinDiff.samePinIdxA.length;
+  el.pinStatOnlyOld.textContent = String(onlyOldCount + onlyNewCount);
+  el.pinStatChanged.textContent = String(changedCount);
+  el.pinStatSame.textContent = String(sameCount);
+
+  const subLabels = { moved: "位置偏移", rotated: "旋转变化", pad: "焊盘变化", type: "TH/SMD 变化", removed: "仅旧库", added: "仅新库" };
+  let shown = 0;
+  for (const entry of pinDiff.entries) {
+    if (entry.kind === "same") continue;
+    if (shown >= 60) break;
+    shown++;
+    const row = document.createElement("div");
+    row.className = "pin-row pin-" + entry.kind;
+    const num = document.createElement("span");
+    num.className = "pin-row-num";
+    num.textContent = "引脚 " + entry.num;
+    const kind = document.createElement("span");
+    kind.className = "pin-row-kind";
+    kind.textContent = subLabels[entry.subKind] || entry.subKind;
+    row.appendChild(num);
+    row.appendChild(kind);
+    el.pinDiffList.appendChild(row);
+  }
+  if (shown === 0) {
+    const empty = document.createElement("div");
+    empty.className = "pin-empty";
+    empty.textContent = "引脚完全一致";
+    el.pinDiffList.appendChild(empty);
+  }
+}
+
+function renderLayerToggles(oldFp, newFp) {
   el.layerToggles.innerHTML = "";
   for (const def of LAYER_DEFS) {
     const label = document.createElement("label");
@@ -524,17 +713,184 @@ function renderLayerToggles() {
       persistPrefs();
       renderCanvasPanel();
     });
-    const span = document.createElement("span");
-    span.textContent = def.label;
+    const swatch = document.createElement("span");
+    swatch.className = "layer-swatch";
+    swatch.style.background = def.swatch;
+    const text = document.createElement("span");
+    text.className = "layer-label";
+    text.textContent = def.label;
+    const count = document.createElement("span");
+    count.className = "layer-count";
+    const oc = oldFp && oldFp.counts ? oldFp.counts[def.id] || 0 : 0;
+    const nc = newFp && newFp.counts ? newFp.counts[def.id] || 0 : 0;
+    count.textContent = oc + "/" + nc;
     label.appendChild(input);
-    label.appendChild(span);
+    label.appendChild(swatch);
+    label.appendChild(text);
+    label.appendChild(count);
     el.layerToggles.appendChild(label);
   }
 }
 
+function setTagVisibility() {
+  const item = selectedItem();
+  const hasBoth = !!(item && item.oldDetail && item.newDetail);
+  const mode = state.mode;
+  el.labelA.hidden = !(hasBoth && (mode === "swipe" || mode === "side-by-side"));
+  el.labelB.hidden = !(hasBoth && (mode === "swipe" || mode === "side-by-side"));
+  el.labelBlink.hidden = !(item && mode === "blink" && (item.oldDetail || item.newDetail));
+  if (!el.labelBlink.hidden) {
+    let text = state.blinkShowOld ? "当前：A 旧库" : "当前：B 新库";
+    if (!state.blinkPlaying) text = state.blinkShowOld ? "定格 A" : "定格 B";
+    if (!item.oldDetail) text = "当前：B 新库";
+    else if (!item.newDetail) text = "当前：A 旧库";
+    el.labelBlink.textContent = text;
+  }
+}
+
+function currentBBox(oldFp, newFp) {
+  return unionBBox(alignedBBox(oldFp, state.alignMode), alignedBBox(newFp, state.alignMode));
+}
+
+function fitScaleFor(oldFp, newFp) {
+  const w = el.canvas.clientWidth || 600;
+  const h = el.canvas.clientHeight || 400;
+  return makeFitView(w, h, currentBBox(oldFp, newFp)).scale;
+}
+
+function updateZoomLabel(oldFp, newFp) {
+  if (!state.view) {
+    el.zoomLabel.textContent = "100%";
+    return;
+  }
+  const base = fitScaleFor(oldFp, newFp);
+  el.zoomLabel.textContent = Math.round((state.view.scale / base) * 100) + "%";
+}
+
+function renderCanvasPanel() {
+  const item = selectedItem();
+  const { oldFp, newFp, pinDiff } = ensureCompiled(item);
+  renderSummary(item, pinDiff);
+  renderInspector(item, pinDiff);
+  renderLayerToggles(oldFp, newFp);
+  setTagVisibility();
+
+  const hasAny = !!(oldFp || newFp);
+  el.canvasEmpty.hidden = hasAny;
+  if (!hasAny) {
+    if (!state.result) {
+      el.canvasEmptyText.textContent = "请导入旧库 / 新库快照 JSON 后开始对比";
+    } else if (!item) {
+      el.canvasEmptyText.textContent = "请选择封装";
+    } else {
+      el.canvasEmptyText.textContent = "该封装尚未提取几何数据";
+    }
+  }
+  const w = el.canvas.clientWidth || 600;
+  const h = el.canvas.clientHeight || 400;
+  if (!state.view && state.mode !== "swipe" && state.mode !== "blink" && hasAny) {
+    state.view = makeFitView(w, h, currentBBox(oldFp, newFp));
+  }
+  renderCompareCanvas(el.canvas, {
+    isDark: state.isDark,
+    mode: state.mode,
+    layerVis: state.layerVis,
+    showPinLabels: state.showPinLabels,
+    highlightMap: state.highlightDiff ? pinDiff : null,
+    sameGray: state.overlaySameGray,
+    alignMode: state.alignMode,
+    view: state.view,
+    oldFp,
+    newFp,
+    swipePos: state.swipePos,
+    blinkShowOld: state.blinkShowOld
+  });
+  updateZoomLabel(oldFp, newFp);
+}
+
+function renderSelection() {
+  renderCanvasPanel();
+}
+
 function renderAll() {
   renderKpis();
-  renderList();
+  renderWorkspaces();
+  renderCanvasPanel();
+  updateModeControls();
+}
+
+// ---------------------------------------------------------------------------
+// Modes / blink / swipe
+// ---------------------------------------------------------------------------
+
+function updateModeControls() {
+  el.modeTabs.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
+  el.btnSameGray.hidden = state.mode !== "overlay";
+  el.btnSameGray.setAttribute("aria-pressed", state.overlaySameGray ? "true" : "false");
+  el.blinkControls.hidden = state.mode !== "blink";
+  el.btnBlinkPlay.textContent = state.blinkPlaying ? "暂停" : "播放";
+  el.blinkSpeed.querySelectorAll(".seg").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.ms) === state.blinkIntervalMs);
+  });
+  if (state.mode === "blink") startBlink();
+  else stopBlink();
+}
+
+function stopBlink() {
+  if (blinkTimer) {
+    clearInterval(blinkTimer);
+    blinkTimer = null;
+  }
+}
+
+function startBlink() {
+  stopBlink();
+  if (state.mode !== "blink" || !state.blinkPlaying) return;
+  blinkTimer = setInterval(() => {
+    state.blinkShowOld = !state.blinkShowOld;
+    setTagVisibility();
+    const item = selectedItem();
+    const { oldFp, newFp, pinDiff } = ensureCompiled(item);
+    renderCompareCanvas(el.canvas, {
+      isDark: state.isDark,
+      mode: "blink",
+      layerVis: state.layerVis,
+      showPinLabels: state.showPinLabels,
+      highlightMap: state.highlightDiff ? pinDiff : null,
+      sameGray: state.overlaySameGray,
+      alignMode: state.alignMode,
+      view: state.view,
+      oldFp,
+      newFp,
+      blinkShowOld: state.blinkShowOld
+    });
+  }, state.blinkIntervalMs);
+}
+
+function zoomBy(factor) {
+  const item = selectedItem();
+  const { oldFp, newFp } = ensureCompiled(item);
+  if (!oldFp && !newFp) return;
+  const w = el.canvas.clientWidth || 600;
+  const h = el.canvas.clientHeight || 400;
+  if (!state.view) {
+    state.view = makeFitView(w, h, currentBBox(oldFp, newFp));
+  }
+  const cx = w / 2;
+  const cy = h / 2;
+  const nextScale = Math.min(5000, Math.max(2, state.view.scale * factor));
+  const k = nextScale / state.view.scale;
+  state.view.tx = cx - (cx - state.view.tx) * k;
+  state.view.ty = cy - (cy - state.view.ty) * k;
+  state.view.scale = nextScale;
+  renderCanvasPanel();
+}
+
+function resetFit() {
+  const item = selectedItem();
+  const { oldFp, newFp } = ensureCompiled(item);
+  if (!oldFp && !newFp) return;
+  state.view = null;
   renderCanvasPanel();
 }
 
@@ -550,10 +906,11 @@ function persistPrefs() {
       await bf.storage.set(PREFS_KEY, {
         tolMm: state.tolMm,
         mode: state.mode,
+        alignMode: state.alignMode,
         layerVis: state.layerVis,
         showPinLabels: state.showPinLabels,
-        highlightDiff: state.highlightDiff,
-        sameGray: state.sameGray
+        overlaySameGray: state.overlaySameGray,
+        blinkIntervalMs: state.blinkIntervalMs
       });
     } catch {
       /* storage unavailable outside host */
@@ -567,15 +924,16 @@ async function loadPrefs() {
     const prefs = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!prefs || typeof prefs !== "object") return;
     if (typeof prefs.tolMm === "number" && isFinite(prefs.tolMm)) state.tolMm = prefs.tolMm;
-    if (prefs.mode === "overlay" || prefs.mode === "diff" || prefs.mode === "side") state.mode = prefs.mode;
+    if (["overlay", "only-diff", "swipe", "blink", "side-by-side"].includes(prefs.mode)) state.mode = prefs.mode;
+    if (["origin", "center", "pin1"].includes(prefs.alignMode)) state.alignMode = prefs.alignMode;
     if (prefs.layerVis && typeof prefs.layerVis === "object") {
       for (const def of LAYER_DEFS) {
         if (typeof prefs.layerVis[def.id] === "boolean") state.layerVis[def.id] = prefs.layerVis[def.id];
       }
     }
     if (typeof prefs.showPinLabels === "boolean") state.showPinLabels = prefs.showPinLabels;
-    if (typeof prefs.highlightDiff === "boolean") state.highlightDiff = prefs.highlightDiff;
-    if (typeof prefs.sameGray === "boolean") state.sameGray = prefs.sameGray;
+    if (typeof prefs.overlaySameGray === "boolean") state.overlaySameGray = prefs.overlaySameGray;
+    if ([1200, 700, 350].includes(prefs.blinkIntervalMs)) state.blinkIntervalMs = prefs.blinkIntervalMs;
   } catch {
     /* defaults */
   }
@@ -583,29 +941,43 @@ async function loadPrefs() {
 
 function syncControlsFromState() {
   el.inputTol.value = String(state.tolMm);
-  el.optHighlight.checked = state.highlightDiff;
-  el.optSameGray.checked = state.sameGray;
   el.optPinLabels.checked = state.showPinLabels;
-  if (el.modeGroup) {
-    el.modeGroup.querySelectorAll(".tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.mode === state.mode);
-    });
+  el.inputSearch.value = state.search;
+  el.alignTabs.querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b.dataset.align === state.alignMode));
+  el.filterTabs.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.status === state.statusFilter));
+  updateModeControls();
+}
+
+function detectDark() {
+  if (document.documentElement.classList.contains("dark")) return true;
+  if (document.documentElement.getAttribute("data-theme") === "dark") return true;
+  try {
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  } catch {
+    return false;
   }
-  renderLayerToggles();
 }
 
 function applyTheme(theme) {
-  if (!theme || typeof theme !== "object") return;
-  const mode = theme.mode === "dark" ? "dark" : "light";
+  const hasTheme = theme && typeof theme === "object";
+  const rootDark =
+    document.documentElement.classList.contains("dark") ||
+    document.documentElement.getAttribute("data-theme") === "dark";
+  let mode;
+  if (hasTheme && theme.mode === "dark") mode = "dark";
+  else if (rootDark) mode = "dark";
+  else if (hasTheme && theme.mode === "light") mode = "light";
+  else mode = detectDark() ? "dark" : "light";
   state.isDark = mode === "dark";
   document.documentElement.classList.toggle("dark", state.isDark);
-  const vars = theme.vars && typeof theme.vars === "object" ? theme.vars : {};
+  const vars = hasTheme && theme.vars && typeof theme.vars === "object" ? theme.vars : {};
   for (const key of Object.keys(vars)) {
     if (key.startsWith("--") && typeof vars[key] === "string") {
       document.documentElement.style.setProperty(key, vars[key]);
     }
   }
-  setPill(el.pillTheme, mode + " · " + (theme.style || theme.name || "boomflow"));
+  el.pillTheme.textContent = mode + " · " + (hasTheme ? theme.style || theme.name || "boomflow" : "boomflow");
+  renderWorkspaces();
   renderCanvasPanel();
 }
 
@@ -618,7 +990,14 @@ function bindFileInput(input, side) {
     const file = input.files && input.files[0];
     if (!file) return;
     try {
-      const raw = await readJsonFile(file);
+      if (isBrdName(file.name)) {
+        showBanner(
+          "检测到 .brd 单板文件：插件沙箱无法直接解析 .brd 二进制。请先在 BoomFlow 封装库对比桌面工具中选择该 .brd 并点击「导出旧库/新库快照」，再把导出的 JSON 导入本插件。",
+          "error"
+        );
+        return;
+      }
+      const raw = JSON.parse(await file.text());
       if (applySnapshot(side, raw, file.name)) {
         recompute();
         safeLog("info", "Loaded footprint snapshot", { side, file: file.name });
@@ -631,10 +1010,161 @@ function bindFileInput(input, side) {
   });
 }
 
+function bindCanvasInteractions() {
+  el.canvas.addEventListener(
+    "wheel",
+    (ev) => {
+      ev.preventDefault();
+      zoomBy(ev.deltaY < 0 ? 1.12 : 1 / 1.12);
+    },
+    { passive: false }
+  );
+  el.canvas.addEventListener("dblclick", () => resetFit());
+
+  let dragging = null;
+  el.canvas.addEventListener("pointerdown", (ev) => {
+    const rect = el.canvas.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    if (state.mode === "swipe") {
+      const splitX = rect.width * state.swipePos;
+      if (Math.abs(x - splitX) <= 14) {
+        dragging = { type: "swipe" };
+        el.canvas.setPointerCapture(ev.pointerId);
+        return;
+      }
+    }
+    if (state.mode === "side-by-side") return;
+    const item = selectedItem();
+    const { oldFp, newFp } = ensureCompiled(item);
+    if (!oldFp && !newFp) return;
+    if (!state.view) {
+      state.view = makeFitView(rect.width, rect.height, currentBBox(oldFp, newFp));
+    }
+    dragging = { type: "pan", x: ev.clientX, y: ev.clientY, tx: state.view.tx, ty: state.view.ty };
+    el.canvas.setPointerCapture(ev.pointerId);
+  });
+  el.canvas.addEventListener("pointermove", (ev) => {
+    if (!dragging) return;
+    if (dragging.type === "swipe") {
+      const rect = el.canvas.getBoundingClientRect();
+      state.swipePos = Math.min(1, Math.max(0, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+      renderCanvasPanel();
+      return;
+    }
+    if (!state.view) return;
+    state.view.tx = dragging.tx + (ev.clientX - dragging.x);
+    state.view.ty = dragging.ty + (ev.clientY - dragging.y);
+    renderCanvasPanel();
+  });
+  const endDrag = () => {
+    dragging = null;
+  };
+  el.canvas.addEventListener("pointerup", endDrag);
+  el.canvas.addEventListener("pointercancel", endDrag);
+}
+
 function bindEvents() {
   bindFileInput(el.fileOld, "old");
   bindFileInput(el.fileNew, "new");
+  bindCanvasInteractions();
 
+  if (el.kpiRow) {
+    el.kpiRow.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-kpi]");
+      if (!btn) return;
+      const st = btn.dataset.kpi;
+      state.statusFilter = state.statusFilter === st ? "all" : st;
+      renderKpis();
+      renderWorkspaces();
+    });
+  }
+  el.unindexedRow.addEventListener("click", () => {
+    state.statusFilter = state.statusFilter === "unindexed" ? "all" : "unindexed";
+    renderKpis();
+    renderWorkspaces();
+  });
+  el.filterTabs.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-status]");
+    if (!btn) return;
+    state.statusFilter = btn.dataset.status;
+    renderKpis();
+    renderWorkspaces();
+  });
+  el.inputSearch.addEventListener("input", () => {
+    state.search = el.inputSearch.value;
+    renderWorkspaces();
+  });
+
+  el.modeTabs.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-mode]");
+    if (!btn) return;
+    state.mode = btn.dataset.mode;
+    state.view = null;
+    state.blinkShowOld = true;
+    state.blinkPlaying = true;
+    updateModeControls();
+    persistPrefs();
+    renderCanvasPanel();
+  });
+  el.btnSameGray.addEventListener("click", () => {
+    state.overlaySameGray = !state.overlaySameGray;
+    el.btnSameGray.setAttribute("aria-pressed", state.overlaySameGray ? "true" : "false");
+    persistPrefs();
+    renderCanvasPanel();
+  });
+  el.btnBlinkPlay.addEventListener("click", () => {
+    state.blinkPlaying = !state.blinkPlaying;
+    updateModeControls();
+    setTagVisibility();
+  });
+  el.blinkSpeed.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-ms]");
+    if (!btn) return;
+    state.blinkIntervalMs = Number(btn.dataset.ms);
+    persistPrefs();
+    updateModeControls();
+  });
+  el.btnHoldA.addEventListener("click", () => {
+    state.blinkPlaying = false;
+    state.blinkShowOld = true;
+    updateModeControls();
+    renderCanvasPanel();
+  });
+  el.btnHoldB.addEventListener("click", () => {
+    state.blinkPlaying = false;
+    state.blinkShowOld = false;
+    updateModeControls();
+    renderCanvasPanel();
+  });
+
+  el.btnZoomOut.addEventListener("click", () => zoomBy(1 / 1.25));
+  el.btnZoomIn.addEventListener("click", () => zoomBy(1.25));
+  el.btnFit.addEventListener("click", () => resetFit());
+
+  el.btnLayersAll.addEventListener("click", () => {
+    for (const def of LAYER_DEFS) state.layerVis[def.id] = true;
+    persistPrefs();
+    renderCanvasPanel();
+  });
+  el.btnLayersDefault.addEventListener("click", () => {
+    state.layerVis = defaultLayerVisibility();
+    persistPrefs();
+    renderCanvasPanel();
+  });
+  el.optPinLabels.addEventListener("change", () => {
+    state.showPinLabels = el.optPinLabels.checked;
+    persistPrefs();
+    renderCanvasPanel();
+  });
+  el.alignTabs.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-align]");
+    if (!btn) return;
+    state.alignMode = btn.dataset.align;
+    state.view = null;
+    el.alignTabs.querySelectorAll(".seg").forEach((b) => b.classList.toggle("active", b === btn));
+    persistPrefs();
+    renderCanvasPanel();
+  });
   el.inputTol.addEventListener("change", () => {
     let v = Number(el.inputTol.value);
     if (!isFinite(v) || v <= 0) v = DEFAULT_TOL_MM;
@@ -668,113 +1198,21 @@ function bindEvents() {
     state.result = null;
     state.selectedKey = null;
     state.view = null;
-    state.compiled = { old: null, new: null, key: null };
-    el.oldFileName.textContent = "未加载旧库快照";
-    el.newFileName.textContent = "未加载新库快照";
+    state.compiled = { key: null, old: null, new: null };
+    state.thumbFps.clear();
+    el.oldFileName.textContent = "未加载旧库";
+    el.newFileName.textContent = "未加载新库";
     el.oldFileName.classList.remove("loaded");
     el.newFileName.classList.remove("loaded");
     showBanner("");
+    stopBlink();
     renderAll();
   });
 
-  el.filterTabs.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("button[data-status]");
-    if (!btn) return;
-    state.statusFilter = btn.dataset.status;
-    el.filterTabs.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
-    renderList();
-  });
-
-  el.inputSearch.addEventListener("input", () => {
-    state.search = el.inputSearch.value;
-    renderList();
-  });
-
-  if (el.modeGroup) {
-    el.modeGroup.addEventListener("click", (ev) => {
-      const btn = ev.target.closest("button[data-mode]");
-      if (!btn) return;
-      state.mode = btn.dataset.mode;
-      state.view = null;
-      el.modeGroup.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
-      persistPrefs();
-      renderCanvasPanel();
-    });
-  }
-
-  el.optHighlight.addEventListener("change", () => {
-    state.highlightDiff = el.optHighlight.checked;
-    persistPrefs();
-    renderCanvasPanel();
-  });
-  el.optSameGray.addEventListener("change", () => {
-    state.sameGray = el.optSameGray.checked;
-    persistPrefs();
-    renderCanvasPanel();
-  });
-  el.optPinLabels.addEventListener("change", () => {
-    state.showPinLabels = el.optPinLabels.checked;
-    persistPrefs();
-    renderCanvasPanel();
-  });
-
-  el.btnZoomOut.addEventListener("click", () => zoomBy(1 / 1.25));
-  el.btnZoomIn.addEventListener("click", () => zoomBy(1.25));
-  el.btnFit.addEventListener("click", () => {
-    state.view = null;
-    fitView();
-    renderCanvasPanel();
-  });
-
-  el.canvas.addEventListener(
-    "wheel",
-    (ev) => {
-      ev.preventDefault();
-      zoomBy(ev.deltaY < 0 ? 1.12 : 1 / 1.12);
-    },
-    { passive: false }
-  );
-
-  let dragging = null;
-  el.canvas.addEventListener("pointerdown", (ev) => {
-    if (!state.view) return;
-    dragging = { x: ev.clientX, y: ev.clientY, tx: state.view.tx, ty: state.view.ty };
-    el.canvas.setPointerCapture(ev.pointerId);
-  });
-  el.canvas.addEventListener("pointermove", (ev) => {
-    if (!dragging || !state.view) return;
-    state.view.tx = dragging.tx + (ev.clientX - dragging.x);
-    state.view.ty = dragging.ty + (ev.clientY - dragging.y);
-    renderCanvasPanel();
-  });
-  const endDrag = () => {
-    dragging = null;
-  };
-  el.canvas.addEventListener("pointerup", endDrag);
-  el.canvas.addEventListener("pointercancel", endDrag);
-
   window.addEventListener("resize", () => {
+    renderWorkspaces();
     renderCanvasPanel();
   });
-}
-
-function zoomBy(factor) {
-  const item = selectedItem();
-  if (!item) return;
-  const { oldFp, newFp } = ensureCompiled(item);
-  const w = el.canvas.clientWidth || 600;
-  const h = el.canvas.clientHeight || 400;
-  if (!state.view) {
-    state.view = makeFitView(w, h, unionBBox(oldFp && oldFp.bb, newFp && newFp.bb));
-  }
-  const cx = w / 2;
-  const cy = h / 2;
-  const nextScale = Math.min(5000, Math.max(2, state.view.scale * factor));
-  const k = nextScale / state.view.scale;
-  state.view.tx = cx - (cx - state.view.tx) * k;
-  state.view.ty = cy - (cy - state.view.ty) * k;
-  state.view.scale = nextScale;
-  renderCanvasPanel();
 }
 
 // ---------------------------------------------------------------------------
@@ -783,34 +1221,32 @@ function zoomBy(factor) {
 
 async function boot() {
   bindEvents();
-  renderLayerToggles();
   renderAll();
 
   try {
     const info = await bf.ready(2500);
-    setPill(el.pillHost, "BoomFlow 已连接");
+    el.pillHost.textContent = "BoomFlow 已连接";
     safeLog("info", "footprint-compare WebUI ready", { host: info && info.host });
     await loadPrefs();
     syncControlsFromState();
-    if (state.oldSnap || state.newSnap) recompute();
-    else renderAll();
+    renderAll();
     try {
       const usage = await bf.storage.usage();
       const bytes = usage && typeof usage.bytes === "number" ? usage.bytes : 0;
-      setPill(el.pillStorage, "storage: " + bytes + " B");
+      el.pillStorage.textContent = "storage: " + bytes + " B";
     } catch {
-      setPill(el.pillStorage, "storage: —");
+      el.pillStorage.textContent = "storage: —";
     }
   } catch {
-    setPill(el.pillHost, "离线预览模式");
+    el.pillHost.textContent = "离线预览模式";
   }
 
   try {
     const theme = bf.theme.currentTheme;
-    if (theme) applyTheme(theme);
+    applyTheme(theme || null);
     bf.theme.onChange((next) => applyTheme(next));
   } catch {
-    /* theme unavailable */
+    applyTheme(null);
   }
 }
 

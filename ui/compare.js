@@ -412,19 +412,29 @@ export function compareLibraries(oldSnap, newSnap, tolMm) {
   };
 }
 
-// Pin-level diff used by the compare canvas highlight.
-export function computePinDiff(oldDetail, newDetail, tolMm) {
+// Pin-level diff used by the compare canvas highlight and inspector pin list.
+// kind is normalized to onlyOld / onlyNew / changed / same; subKind keeps detail.
+export function computePinDiff(oldDetail, newDetail, tolMm, oldItem, newItem) {
   const tol = Math.max(0.0001, num(tolMm) || DEFAULT_TOL_MM);
   const oldPins = pinMap(oldDetail);
   const newPins = pinMap(newDetail);
   const entries = [];
   const map = new Map();
+  const onlyPinIdxA = [];
+  const changedPinIdxA = [];
+  const samePinIdxA = [];
+  const onlyPinIdxB = [];
+  const changedPinIdxB = [];
+  const samePinIdxB = [];
+
   for (const [pinNum, op] of oldPins) {
     const np = newPins.get(pinNum);
     if (!np) {
-      const e = { num: pinNum, kind: "removed", oldPin: op, newPin: null };
+      const idx = entries.length;
+      const e = { num: pinNum, kind: "onlyOld", subKind: "removed", side: "old", oldPin: op, newPin: null };
       entries.push(e);
       map.set(pinNum, e);
+      onlyPinIdxA.push(idx);
       continue;
     }
     const dist = Math.hypot(num(np.x) - num(op.x), num(np.y) - num(op.y));
@@ -432,21 +442,49 @@ export function computePinDiff(oldDetail, newDetail, tolMm) {
     if (drot > 180) drot -= 360;
     const padChanged = String(op.ps || "").trim().toLowerCase() !== String(np.ps || "").trim().toLowerCase();
     const typeChanged = !!op.th !== !!np.th;
-    let kind = "same";
-    if (dist > tol) kind = "moved";
-    else if (Math.abs(drot) > 0.2) kind = "rotated";
-    else if (padChanged) kind = "pad";
-    else if (typeChanged) kind = "type";
-    const e = { num: pinNum, kind, oldPin: op, newPin: np, dist };
+    let subKind = "same";
+    if (dist > tol) subKind = "moved";
+    else if (Math.abs(drot) > 0.2) subKind = "rotated";
+    else if (padChanged) subKind = "pad";
+    else if (typeChanged) subKind = "type";
+    const kind = subKind === "same" ? "same" : "changed";
+    const idx = entries.length;
+    const e = { num: pinNum, kind, subKind, side: "both", oldPin: op, newPin: np, dist };
     entries.push(e);
     map.set(pinNum, e);
+    if (kind === "same") {
+      samePinIdxA.push(idx);
+      samePinIdxB.push(idx);
+    } else {
+      changedPinIdxA.push(idx);
+      changedPinIdxB.push(idx);
+    }
   }
   for (const [pinNum, np] of newPins) {
     if (!oldPins.has(pinNum)) {
-      const e = { num: pinNum, kind: "added", oldPin: null, newPin: np };
+      const idx = entries.length;
+      const e = { num: pinNum, kind: "onlyNew", subKind: "added", side: "new", oldPin: null, newPin: np };
       entries.push(e);
       map.set(pinNum, e);
+      onlyPinIdxB.push(idx);
     }
   }
-  return { entries, map };
+
+  const oldBb = detailBBox(oldDetail, oldItem);
+  const newBb = detailBBox(newDetail, newItem);
+  const deltaWMm = Math.max(0, newBb[2] - newBb[0]) - Math.max(0, oldBb[2] - oldBb[0]);
+  const deltaHMm = Math.max(0, newBb[3] - newBb[1]) - Math.max(0, oldBb[3] - oldBb[1]);
+
+  return {
+    entries,
+    map,
+    deltaWMm,
+    deltaHMm,
+    onlyPinIdxA,
+    changedPinIdxA,
+    samePinIdxA,
+    onlyPinIdxB,
+    changedPinIdxB,
+    samePinIdxB
+  };
 }

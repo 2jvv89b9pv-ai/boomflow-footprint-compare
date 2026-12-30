@@ -1,19 +1,26 @@
 // Footprint geometry compiler + compare canvas renderer (vanilla ES module).
 
 export const LAYER_DEFS = [
-  { id: "etchTop", label: "Etch Top 铜皮/焊盘", defaultOn: true },
-  { id: "etchBot", label: "Etch Bottom 底层", defaultOn: true },
-  { id: "solderMask", label: "Solder Mask 阻焊", defaultOn: true },
-  { id: "pasteMask", label: "Paste Mask 钢网", defaultOn: true },
-  { id: "drill", label: "Drill 钻孔槽孔", defaultOn: true },
-  { id: "silk", label: "Silkscreen 丝印", defaultOn: true },
-  { id: "assembly", label: "Assembly 装配框", defaultOn: true },
-  { id: "placeBound", label: "Place Bound 占位体", defaultOn: true },
-  { id: "dfaBound", label: "DFA Bound 间距", defaultOn: false },
-  { id: "keepout", label: "Route Keepout 禁布区", defaultOn: true },
-  { id: "other", label: "Display / Mechanical", defaultOn: true },
-  { id: "text", label: "Text 字符", defaultOn: true }
+  { id: "etchTop", label: "Etch Top 铜皮/焊盘", defaultOn: true, swatch: "#22c55e" },
+  { id: "etchBot", label: "Etch Bottom 底层", defaultOn: true, swatch: "#38bdf8" },
+  { id: "solderMask", label: "Solder Mask 阻焊", defaultOn: true, swatch: "#c084fc" },
+  { id: "pasteMask", label: "Paste Mask 钢网", defaultOn: true, swatch: "#94a3b8" },
+  { id: "drill", label: "Drill / Slot 钻孔槽孔", defaultOn: true, swatch: "#7dd3fc" },
+  { id: "silk", label: "Silkscreen 丝印", defaultOn: true, swatch: "#f1f5f9" },
+  { id: "assembly", label: "Assembly 装配框", defaultOn: true, swatch: "#2dd4bf" },
+  { id: "placeBound", label: "Place Bound 占位体", defaultOn: true, swatch: "#60a5fa" },
+  { id: "dfaBound", label: "DFA Bound 间距", defaultOn: false, swatch: "#a855f7" },
+  { id: "keepout", label: "Route Keepout 禁布区", defaultOn: true, swatch: "#f87171" },
+  { id: "other", label: "Display / Mechanical", defaultOn: true, swatch: "#fbbf24" },
+  { id: "text", label: "Text / RefDes 字符", defaultOn: true, swatch: "#e2e8f0" }
 ];
+
+export const COMPARE_COLORS = {
+  onlyOld: "#f43f5e",
+  onlyNew: "#22c55e",
+  changed: "#f59e0b",
+  same: "rgba(148,163,184,0.55)"
+};
 
 export const PALETTES = {
   dark: {
@@ -21,7 +28,6 @@ export const PALETTES = {
     grid: "rgba(148,163,184,0.10)",
     origin: "rgba(148,163,184,0.55)",
     etchTop: "#22c55e",
-    etchTopTh: "#eab308",
     etchBot: "#38bdf8",
     solderMaskFill: "rgba(192,132,252,0.20)",
     solderMaskStroke: "rgba(192,132,252,0.68)",
@@ -41,18 +47,13 @@ export const PALETTES = {
     other: "rgba(251,191,36,0.65)",
     textSilk: "rgba(241,245,249,0.88)",
     pinLabel: "#07130d",
-    pinLabelHalo: "rgba(255,255,255,0.58)",
-    diffAdded: "#22d3ee",
-    diffRemoved: "#f87171",
-    diffChanged: "#fbbf24",
-    diffSame: "rgba(148,163,184,0.45)"
+    pinLabelHalo: "rgba(255,255,255,0.58)"
   },
   light: {
     bg: "#f8fafc",
     grid: "rgba(15,23,42,0.08)",
     origin: "rgba(15,23,42,0.45)",
     etchTop: "#16a34a",
-    etchTopTh: "#ca8a04",
     etchBot: "#0284c7",
     solderMaskFill: "rgba(147,51,234,0.13)",
     solderMaskStroke: "rgba(126,34,206,0.62)",
@@ -72,11 +73,7 @@ export const PALETTES = {
     other: "rgba(180,83,9,0.75)",
     textSilk: "rgba(15,23,42,0.88)",
     pinLabel: "#0f172a",
-    pinLabelHalo: "rgba(255,255,255,0.85)",
-    diffAdded: "#0891b2",
-    diffRemoved: "#dc2626",
-    diffChanged: "#d97706",
-    diffSame: "rgba(100,116,139,0.45)"
+    pinLabelHalo: "rgba(255,255,255,0.85)"
   }
 };
 
@@ -259,6 +256,9 @@ function polysBounds(polys) {
 
 export function compileFootprint(raw) {
   if (!raw || typeof raw !== "object") return null;
+  const counts = {};
+  for (const d of LAYER_DEFS) counts[d.id] = 0;
+
   const geoms = {};
   const rawGeoms = raw.padGeoms && typeof raw.padGeoms === "object" ? raw.padGeoms : {};
   for (const k of Object.keys(rawGeoms)) {
@@ -287,6 +287,11 @@ export function compileFootprint(raw) {
     } else if (p.h) {
       expand(n(p.x) - n(p.h.w) / 2, n(p.y) - n(p.h.h) / 2, n(p.x) + n(p.h.w) / 2, n(p.y) + n(p.h.h) / 2);
     }
+    if (pm.ET) counts.etchTop++;
+    if (pm.EB) counts.etchBot++;
+    if (pm.SMT || pm.SMB) counts.solderMask++;
+    if (pm.PMT || pm.PMB) counts.pasteMask++;
+    if (p.h) counts.drill++;
     return {
       idx,
       num: p.n == null ? "" : String(p.n),
@@ -309,7 +314,9 @@ export function compileFootprint(raw) {
       const sbb = polysBounds([outer]);
       expand(sbb[0], sbb[1], sbb[2], sbb[3]);
     }
-    return { lyName: sh.l || "", group: classifyLayer(sh.l), outer, voids };
+    const group = classifyLayer(sh.l);
+    counts[group]++;
+    return { lyName: sh.l || "", group, outer, voids };
   });
 
   const paths = (Array.isArray(raw.paths) ? raw.paths : []).map((pa) => {
@@ -339,14 +346,19 @@ export function compileFootprint(raw) {
       expand(abb[0], abb[1], abb[2], abb[3]);
       return { type: "A", pts, w: n(sg[8]) };
     }).filter(Boolean);
-    return { lyName: pa.l || "", group: classifyLayer(pa.l), segs };
+    const group = classifyLayer(pa.l);
+    counts[group]++;
+    return { lyName: pa.l || "", group, segs };
   });
 
   const texts = (Array.isArray(raw.texts) ? raw.texts : []).map((t) => {
     expand(n(t.x), n(t.y), n(t.x), n(t.y));
+    const lyName = t.l || "";
+    counts.text++;
+    if (String(lyName).toUpperCase().includes("SILK")) counts.silk++;
     return {
-      lyName: t.l || "",
-      isSilk: String(t.l || "").toUpperCase().includes("SILK"),
+      lyName,
+      isSilk: String(lyName).toUpperCase().includes("SILK"),
       text: String(t.t || ""),
       x: n(t.x),
       y: n(t.y),
@@ -363,6 +375,7 @@ export function compileFootprint(raw) {
     bb,
     w: Math.max(0, bb[2] - bb[0]),
     h: Math.max(0, bb[3] - bb[1]),
+    counts,
     geoms,
     pins,
     shapes,
@@ -371,15 +384,30 @@ export function compileFootprint(raw) {
   };
 }
 
-function unionBBox(a, b) {
+export function unionBBox(a, b) {
   if (!a && !b) return [-1, -1, 1, 1];
   if (!a) return b.slice();
   if (!b) return a.slice();
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
 }
 
-export function footprintBBox(fp) {
-  return fp ? fp.bb : null;
+export function alignOffset(fp, alignMode) {
+  if (!fp) return [0, 0];
+  if (alignMode === "center") {
+    return [-(fp.bb[0] + fp.bb[2]) / 2, -(fp.bb[1] + fp.bb[3]) / 2];
+  }
+  if (alignMode === "pin1") {
+    let pin = fp.pins.find((p) => p.num === "1");
+    if (!pin) pin = fp.pins[0];
+    if (pin) return [-pin.x, -pin.y];
+  }
+  return [0, 0];
+}
+
+export function alignedBBox(fp, alignMode) {
+  if (!fp) return null;
+  const [dx, dy] = alignOffset(fp, alignMode);
+  return [fp.bb[0] + dx, fp.bb[1] + dy, fp.bb[2] + dx, fp.bb[3] + dy];
 }
 
 export function makeFitView(width, height, bbox, padding = 24) {
@@ -396,12 +424,6 @@ export function makeFitView(width, height, bbox, padding = 24) {
     tx: width / 2 - cx * scale,
     ty: height / 2 + cy * scale
   };
-}
-
-function beginWorld(ctx, view, ox, oy) {
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.translate(ox + view.tx, oy + view.ty);
-  ctx.scale(view.scale, -view.scale);
 }
 
 function drawPolygon(ctx, pts) {
@@ -446,186 +468,173 @@ const PIN_LAYER_GROUPS = [
   ["PMB", "pasteMask"]
 ];
 
-const PIN_DIFF_COLORS = {
-  added: "diffAdded",
-  removed: "diffRemoved",
-  moved: "diffChanged",
-  rotated: "diffChanged",
-  pad: "diffChanged",
-  type: "diffChanged",
-  same: "diffSame"
-};
+function markerColor(pal, kind) {
+  if (kind === "onlyOld") return COMPARE_COLORS.onlyOld;
+  if (kind === "onlyNew") return COMPARE_COLORS.onlyNew;
+  if (kind === "changed") return COMPARE_COLORS.changed;
+  return COMPARE_COLORS.same;
+}
+
+function drawHighlights(ctx, fp, highlight, opts) {
+  if (!highlight) return;
+  const pal = opts.palette;
+  for (const entry of highlight.entries) {
+    const isSame = entry.kind === "same";
+    if (opts.sameGrayOnly) {
+      if (!isSame) continue;
+    } else if (isSame) {
+      continue;
+    }
+    if (entry.side === "old" && fp !== opts.oldFp) continue;
+    if (entry.side === "new" && fp !== opts.newFp) continue;
+    const pin = entry.kind === "onlyOld" ? entry.oldPin : entry.newPin || entry.oldPin;
+    if (!pin) continue;
+    const color = markerColor(pal, entry.kind);
+    ctx.beginPath();
+    ctx.arc(n(pin.x), n(pin.y), 0.24, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.4 / Math.max(0.01, opts.pxPerMm);
+    ctx.stroke();
+  }
+}
 
 function drawFootprint(ctx, fp, opts) {
   const pal = opts.palette;
   const vis = opts.layerVis || {};
-  const highlight = opts.highlightMap || null;
   const alpha = typeof opts.alpha === "number" ? opts.alpha : 1;
+  const off = opts.offset || [0, 0];
+  ctx.save();
+  ctx.translate(off[0], off[1]);
   ctx.globalAlpha = alpha;
 
   if (!opts.highlightOnly) {
-  // Shapes
-  for (const sh of fp.shapes) {
-    if (!vis[sh.group]) continue;
-    const st = layerStyle(pal, sh.group);
-    if (!st) continue;
-    if (st.fill) {
-      drawPolygon(ctx, sh.outer);
-      for (const v of sh.voids) {
-        if (v && v.length >= 3) {
-          ctx.moveTo(v[0][0], v[0][1]);
-          for (let i = 1; i < v.length; i++) ctx.lineTo(v[i][0], v[i][1]);
-          ctx.closePath();
+    // Shapes
+    for (const sh of fp.shapes) {
+      if (!vis[sh.group]) continue;
+      const st = layerStyle(pal, sh.group);
+      if (!st) continue;
+      if (st.fill) {
+        drawPolygon(ctx, sh.outer);
+        for (const v of sh.voids) {
+          if (v && v.length >= 3) {
+            ctx.moveTo(v[0][0], v[0][1]);
+            for (let i = 1; i < v.length; i++) ctx.lineTo(v[i][0], v[i][1]);
+            ctx.closePath();
+          }
+        }
+        ctx.fillStyle = st.fill;
+        ctx.fill("evenodd");
+      }
+      if (sh.outer && sh.outer.length >= 2) {
+        drawPolygon(ctx, sh.outer);
+        ctx.strokeStyle = st.stroke;
+        ctx.lineWidth = 1.2 / opts.pxPerMm;
+        ctx.stroke();
+      }
+    }
+
+    // Paths
+    for (const pa of fp.paths) {
+      if (!vis[pa.group]) continue;
+      const st = layerStyle(pal, pa.group);
+      ctx.strokeStyle = st ? st.stroke : pal.other;
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const seg of pa.segs) {
+        const lw = Math.max(0.05, seg.w || 0.1);
+        ctx.lineWidth = lw;
+        if (seg.type === "C") {
+          ctx.beginPath();
+          ctx.arc(seg.cx, seg.cy, Math.max(1e-4, seg.r), 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(seg.pts[0][0], seg.pts[0][1]);
+          for (let i = 1; i < seg.pts.length; i++) ctx.lineTo(seg.pts[i][0], seg.pts[i][1]);
+          ctx.stroke();
         }
       }
-      ctx.fillStyle = st.fill;
-      ctx.fill("evenodd");
     }
-    if (sh.outer && sh.outer.length >= 2) {
-      drawPolygon(ctx, sh.outer);
-      ctx.strokeStyle = st.stroke;
-      ctx.lineWidth = 1.2 / opts.pxPerMm;
-      ctx.stroke();
-    }
-  }
 
-  // Paths
-  for (const pa of fp.paths) {
-    if (!vis[pa.group]) continue;
-    const st = layerStyle(pal, pa.group);
-    ctx.strokeStyle = st ? st.stroke : pal.other;
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (const seg of pa.segs) {
-      const lw = Math.max(0.05, seg.w || 0.1);
-      ctx.lineWidth = lw;
-      if (seg.type === "C") {
-        ctx.beginPath();
-        ctx.arc(seg.cx, seg.cy, Math.max(1e-4, seg.r), 0, Math.PI * 2);
-        ctx.stroke();
-      } else {
-        ctx.beginPath();
-        ctx.moveTo(seg.pts[0][0], seg.pts[0][1]);
-        for (let i = 1; i < seg.pts.length; i++) ctx.lineTo(seg.pts[i][0], seg.pts[i][1]);
-        ctx.stroke();
+    // Pins (pads + holes)
+    for (const pin of fp.pins) {
+      for (const [key, group] of PIN_LAYER_GROUPS) {
+        const gk = pin.pm[key];
+        if (!gk || !vis[group]) continue;
+        const geom = fp.geoms[gk];
+        if (!geom) continue;
+        const st = layerStyle(pal, group);
+        ctx.save();
+        ctx.translate(pin.x, pin.y);
+        ctx.fillStyle = st.fill || st.stroke;
+        ctx.strokeStyle = st.stroke;
+        for (const poly of geom.polys) {
+          drawPolygon(ctx, poly);
+          ctx.fill();
+          ctx.lineWidth = 0.8 / opts.pxPerMm;
+          ctx.stroke();
+        }
+        ctx.restore();
       }
-    }
-  }
-
-  // Pins (pads + holes)
-  for (const pin of fp.pins) {
-    for (const [key, group] of PIN_LAYER_GROUPS) {
-      const gk = pin.pm[key];
-      if (!gk || !vis[group]) continue;
-      const geom = fp.geoms[gk];
-      if (!geom) continue;
-      const st = layerStyle(pal, group);
-      ctx.save();
-      ctx.translate(pin.x, pin.y);
-      ctx.fillStyle = st.fill || st.stroke;
-      ctx.strokeStyle = st.stroke;
-      for (const poly of geom.polys) {
-        drawPolygon(ctx, poly);
+      if (pin.hole && pin.holePts && pin.holePts.length >= 3 && vis.drill) {
+        drawPolygon(ctx, pin.holePts);
+        ctx.fillStyle = pal.drillFill;
         ctx.fill();
+        ctx.strokeStyle = pal.drillStroke;
         ctx.lineWidth = 0.8 / opts.pxPerMm;
         ctx.stroke();
       }
-      ctx.restore();
     }
-    if (pin.hole && pin.holePts && pin.holePts.length >= 3 && vis.drill) {
-      drawPolygon(ctx, pin.holePts);
-      ctx.fillStyle = pal.drillFill;
-      ctx.fill();
-      ctx.strokeStyle = pal.drillStroke;
-      ctx.lineWidth = 0.8 / opts.pxPerMm;
-      ctx.stroke();
-    }
-  }
 
-  // Texts
-  if (vis.text) {
-    for (const t of fp.texts) {
-      if (!t.text) continue;
-      const size = Math.max(0.25, t.h);
+    // Texts
+    if (vis.text) {
+      for (const t of fp.texts) {
+        if (!t.text) continue;
+        const size = Math.max(0.25, t.h);
+        ctx.save();
+        ctx.translate(t.x, t.y);
+        ctx.rotate((t.r * Math.PI) / 180);
+        ctx.scale(1, -1);
+        ctx.font = size.toFixed(2) + "px sans-serif";
+        ctx.fillStyle = pal.textSilk;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(t.text, 0, 0);
+        ctx.restore();
+      }
+    }
+
+    // Pin labels
+    if (opts.showPinLabels) {
       ctx.save();
-      ctx.translate(t.x, t.y);
-      ctx.rotate((t.r * Math.PI) / 180);
-      ctx.scale(1, -1);
-      ctx.font = size.toFixed(2) + "px sans-serif";
-      ctx.fillStyle = pal.textSilk;
+      ctx.font = "600 0.55px sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(t.text, 0, 0);
+      for (const pin of fp.pins) {
+        if (!pin.num) continue;
+        ctx.save();
+        ctx.translate(pin.x, pin.y);
+        ctx.scale(1, -1);
+        ctx.lineWidth = 3 / opts.pxPerMm;
+        ctx.strokeStyle = pal.pinLabelHalo;
+        ctx.strokeText(pin.num, 0, 0);
+        ctx.fillStyle = pal.pinLabel;
+        ctx.fillText(pin.num, 0, 0);
+        ctx.restore();
+      }
       ctx.restore();
     }
   }
 
-  } // end !highlightOnly
-
-  // Pin highlight overlay
-  if (highlight) {
-    for (const entry of highlight.entries) {
-      const colorKey = PIN_DIFF_COLORS[entry.kind];
-      if (!colorKey) continue;
-      const isSame = entry.kind === "same";
-      if (opts.sameGrayOnly) {
-        if (!isSame) continue;
-      } else if (isSame) {
-        continue;
-      }
-      const color = pal[colorKey];
-      const drawPinMark = (pin, filled) => {
-        if (!pin) return;
-        const r = 0.22;
-        ctx.beginPath();
-        ctx.arc(pin.x, pin.y, r, 0, Math.PI * 2);
-        if (filled) {
-          ctx.fillStyle = color;
-          ctx.fill();
-        }
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2 / opts.pxPerMm;
-        ctx.stroke();
-      };
-      if (entry.kind === "removed") {
-        drawPinMark(entry.oldPin, false);
-      } else if (entry.kind === "added") {
-        drawPinMark(entry.newPin, false);
-      } else if (entry.kind === "same") {
-        drawPinMark(entry.newPin, false);
-      } else {
-        drawPinMark(entry.newPin, false);
-      }
-    }
-  }
-
-  // Pin labels
-  if (opts.showPinLabels) {
-    ctx.save();
-    ctx.font = "600 " + (0.55).toFixed(2) + "px sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    for (const pin of fp.pins) {
-      if (!pin.num) continue;
-      ctx.save();
-      ctx.translate(pin.x, pin.y);
-      ctx.scale(1, -1);
-      ctx.lineWidth = 3 / opts.pxPerMm;
-      ctx.strokeStyle = pal.pinLabelHalo;
-      ctx.strokeText(pin.num, 0, 0);
-      ctx.fillStyle = pal.pinLabel;
-      ctx.fillText(pin.num, 0, 0);
-      ctx.restore();
-    }
-    ctx.restore();
+  if (opts.highlightMap) {
+    drawHighlights(ctx, fp, opts.highlightMap, opts);
   }
   ctx.globalAlpha = 1;
+  ctx.restore();
 }
 
-export function renderCompareCanvas(canvas, options) {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+function sizeCanvas(canvas) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const cssW = Math.max(1, canvas.clientWidth);
   const cssH = Math.max(1, canvas.clientHeight);
@@ -635,49 +644,141 @@ export function renderCompareCanvas(canvas, options) {
     canvas.width = pw;
     canvas.height = ph;
   }
-  const pal = PALETTES[options.isDark ? "dark" : "light"];
+  return { dpr, cssW, cssH, pw, ph };
+}
+
+export function drawMiniThumbnail(canvas, fp, isDark) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssW = Math.max(1, canvas.clientWidth || 96);
+  const cssH = Math.max(1, canvas.clientHeight || 64);
+  const pw = Math.round(cssW * dpr);
+  const ph = Math.round(cssH * dpr);
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw;
+    canvas.height = ph;
+  }
+  const pal = PALETTES[isDark ? "dark" : "light"];
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, pw, ph);
+  if (!fp) return;
+  const view = makeFitView(cssW, cssH, fp.bb, 6);
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.translate(view.tx, view.ty);
+  ctx.scale(view.scale, -view.scale);
+  drawFootprint(ctx, fp, {
+    palette: pal,
+    layerVis: defaultLayerVisibility(),
+    showPinLabels: false,
+    pxPerMm: view.scale,
+    alpha: 1
+  });
+  ctx.restore();
+}
+
+function clearAndBg(ctx, pal, pw, ph) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = pal.bg;
   ctx.fillRect(0, 0, pw, ph);
+}
+
+// options: { isDark, mode, layerVis, showPinLabels, highlightMap, sameGray, view, alignMode,
+//            oldFp, newFp, swipePos, blinkShowOld }
+export function renderCompareCanvas(canvas, options) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const { dpr, cssW, cssH, pw, ph } = sizeCanvas(canvas);
+  const pal = PALETTES[options.isDark ? "dark" : "light"];
+  clearAndBg(ctx, pal, pw, ph);
 
   const oldFp = options.oldFp;
   const newFp = options.newFp;
-  if (!oldFp && !newFp) {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = pal.origin;
-    ctx.font = "13px sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("请导入旧库与新库快照 JSON 后选择封装", pw / 2, ph / 2);
-    return;
-  }
+  if (!oldFp && !newFp) return;
 
   const mode = options.mode || "overlay";
-  const baseOpts = {
+  const alignMode = options.alignMode || "origin";
+  const oldOff = alignOffset(oldFp, alignMode);
+  const newOff = alignOffset(newFp, alignMode);
+  const base = {
     palette: pal,
     layerVis: options.layerVis,
     showPinLabels: options.showPinLabels,
-    pxPerMm: 1,
     highlightMap: options.highlightMap || null,
     sameGrayOnly: !!options.sameGray,
-    diffOnly: false
+    oldFp,
+    newFp
   };
 
-  if (mode === "side" && oldFp && newFp) {
+  const drawOne = (fp, view, offset, extra) => {
+    if (!fp) return;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(view.tx, view.ty);
+    ctx.scale(view.scale, -view.scale);
+    drawFootprint(ctx, fp, { ...base, pxPerMm: view.scale, offset, ...extra });
+    ctx.restore();
+  };
+
+  if (mode === "swipe" && oldFp && newFp) {
+    const pos = Math.min(1, Math.max(0, typeof options.swipePos === "number" ? options.swipePos : 0.5));
+    const splitX = cssW * pos;
+    const bb = unionBBox(alignedBBox(oldFp, alignMode), alignedBBox(newFp, alignMode));
+    const view = options.view || makeFitView(cssW, cssH, bb);
+    const clip = (x0, x1, fp, off) => {
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.beginPath();
+      ctx.rect(x0, 0, x1 - x0, cssH);
+      ctx.clip();
+      ctx.translate(view.tx, view.ty);
+      ctx.scale(view.scale, -view.scale);
+      drawFootprint(ctx, fp, { ...base, pxPerMm: view.scale, offset: off, highlightMap: null, alpha: 1 });
+      ctx.restore();
+    };
+    clip(0, splitX, oldFp, oldOff);
+    clip(splitX, cssW, newFp, newOff);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = COMPARE_COLORS.changed;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(splitX, 0);
+    ctx.lineTo(splitX, cssH);
+    ctx.stroke();
+    ctx.fillStyle = COMPARE_COLORS.changed;
+    ctx.beginPath();
+    ctx.arc(splitX, cssH / 2, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = "600 11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("⇆", splitX, cssH / 2);
+    return;
+  }
+
+  if (mode === "side-by-side" && oldFp && newFp) {
     const halfW = cssW / 2;
-    const viewOld = makeFitView(halfW, cssH, oldFp.bb);
-    const viewNew = makeFitView(halfW, cssH, newFp.bb);
+    const bbOld = alignedBBox(oldFp, alignMode);
+    const bbNew = alignedBBox(newFp, alignMode);
+    const fitOld = makeFitView(halfW, cssH, bbOld);
+    const fitNew = makeFitView(halfW, cssH, bbNew);
+    let viewOld = fitOld;
+    let viewNew = fitNew;
+    if (options.view) {
+      const scale = options.view.scale;
+      viewOld = { scale, tx: halfW / 2 - ((bbOld[0] + bbOld[2]) / 2) * scale, ty: cssH / 2 + ((bbOld[1] + bbOld[3]) / 2) * scale };
+      viewNew = { scale, tx: halfW / 2 - ((bbNew[0] + bbNew[2]) / 2) * scale, ty: cssH / 2 + ((bbNew[1] + bbNew[3]) / 2) * scale };
+    }
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.beginPath();
     ctx.rect(0, 0, halfW, cssH);
     ctx.clip();
-    ctx.restore();
-    ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.translate(viewOld.tx, viewOld.ty);
     ctx.scale(viewOld.scale, -viewOld.scale);
-    drawFootprint(ctx, oldFp, { ...baseOpts, pxPerMm: viewOld.scale, highlightMap: null, sameGrayOnly: false });
+    drawFootprint(ctx, oldFp, { ...base, pxPerMm: viewOld.scale, offset: oldOff, highlightMap: null, alpha: 1 });
     ctx.restore();
 
     ctx.save();
@@ -687,7 +788,7 @@ export function renderCompareCanvas(canvas, options) {
     ctx.clip();
     ctx.translate(halfW + viewNew.tx, viewNew.ty);
     ctx.scale(viewNew.scale, -viewNew.scale);
-    drawFootprint(ctx, newFp, { ...baseOpts, pxPerMm: viewNew.scale, highlightMap: null, sameGrayOnly: false });
+    drawFootprint(ctx, newFp, { ...base, pxPerMm: viewNew.scale, offset: newOff, highlightMap: null, alpha: 1 });
     ctx.restore();
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -697,35 +798,39 @@ export function renderCompareCanvas(canvas, options) {
     ctx.moveTo(halfW, 0);
     ctx.lineTo(halfW, cssH);
     ctx.stroke();
-    ctx.fillStyle = pal.origin;
-    ctx.font = "11px sans-serif";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.fillText("旧库 / OLD", 10, 8);
-    ctx.fillText("新库 / NEW", halfW + 10, 8);
     return;
   }
 
-  const view = options.view || makeFitView(cssW, cssH, unionBBox(oldFp && oldFp.bb, newFp && newFp.bb));
-  ctx.save();
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.translate(view.tx, view.ty);
-  ctx.scale(view.scale, -view.scale);
-
-  if (mode === "diff") {
-    if (oldFp) drawFootprint(ctx, oldFp, { ...baseOpts, pxPerMm: view.scale, alpha: 0.22, highlightMap: null });
-    if (newFp) drawFootprint(ctx, newFp, { ...baseOpts, pxPerMm: view.scale, alpha: 0.22, highlightMap: null });
-    const diffTarget = newFp || oldFp;
-    if (diffTarget && options.highlightMap) {
-      drawFootprint(ctx, diffTarget, { ...baseOpts, pxPerMm: view.scale, alpha: 1, highlightOnly: true, highlightMap: options.highlightMap, sameGrayOnly: !!options.sameGray });
-    }
-  } else {
-    if (oldFp) drawFootprint(ctx, oldFp, { ...baseOpts, pxPerMm: view.scale, alpha: oldFp && newFp ? 0.55 : 1, highlightMap: null });
-    if (newFp) drawFootprint(ctx, newFp, { ...baseOpts, pxPerMm: view.scale, alpha: oldFp && newFp ? 0.55 : 1, highlightMap: null });
-    const diffTarget = newFp || oldFp;
-    if (diffTarget && options.highlightMap) {
-      drawFootprint(ctx, diffTarget, { ...baseOpts, pxPerMm: view.scale, alpha: 1, highlightOnly: true, highlightMap: options.highlightMap, sameGrayOnly: !!options.sameGray });
-    }
+  if (mode === "blink") {
+    const fp = options.blinkShowOld ? oldFp || newFp : newFp || oldFp;
+    const off = options.blinkShowOld ? oldOff : newOff;
+    if (!fp) return;
+    const bb = unionBBox(alignedBBox(oldFp, alignMode), alignedBBox(newFp, alignMode));
+    const view = options.view || makeFitView(cssW, cssH, bb);
+    drawOne(fp, view, off, { alpha: 1, highlightMap: null });
+    return;
   }
-  ctx.restore();
+
+  const bb = unionBBox(alignedBBox(oldFp, alignMode), alignedBBox(newFp, alignMode));
+  const view = options.view || makeFitView(cssW, cssH, bb);
+  if (mode === "only-diff") {
+    drawOne(oldFp, view, oldOff, { alpha: 0.14, highlightMap: null });
+    drawOne(newFp, view, newOff, { alpha: 0.14, highlightMap: null });
+    const diffTarget = newFp || oldFp;
+    const diffOff = newFp ? newOff : oldOff;
+    if (diffTarget && options.highlightMap) {
+      drawOne(diffTarget, view, diffOff, { alpha: 1, highlightOnly: true, highlightMap: options.highlightMap });
+    }
+    return;
+  }
+
+  // overlay
+  const both = !!(oldFp && newFp);
+  drawOne(oldFp, view, oldOff, { alpha: both ? 0.5 : 1, highlightMap: null });
+  drawOne(newFp, view, newOff, { alpha: both ? 0.5 : 1, highlightMap: null });
+  const diffTarget = newFp || oldFp;
+  const diffOff = newFp ? newOff : oldOff;
+  if (diffTarget && options.highlightMap) {
+    drawOne(diffTarget, view, diffOff, { alpha: 1, highlightOnly: true, highlightMap: options.highlightMap });
+  }
 }
